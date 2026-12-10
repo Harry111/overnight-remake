@@ -29,6 +29,12 @@ You can also play it right here. [Download the original-quality MP4](https://git
 
 https://github.com/user-attachments/assets/884cf8b1-0a35-40ab-8394-d0eeaec1ba51
 
+### [▶ Watch the product video remake](examples/product/WATCH.md)
+
+**Full 30-second vertical product video.** Play it below. [Download the original-quality MP4](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/product-remake.mp4)
+
+https://github.com/user-attachments/assets/27429d62-abe6-4b4a-902e-dfab2437f2c6
+
 ## From the first prompt to the final cut
 
 **Getting started.** Give Codex the reference video and character sheets. It checks the assets, identifies the story and shots to retain, and prepares the generation tasks.

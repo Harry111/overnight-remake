@@ -29,6 +29,12 @@ Codex 和 Claude Code 都可用。 [安装说明](AGENT_SETUP.md) · [使用手�
 
 https://github.com/user-attachments/assets/884cf8b1-0a35-40ab-8394-d0eeaec1ba51
 
+### [▶ 观看带货复刻成片](examples/product/WATCH.md)
+
+**带货视频 · 30 秒竖屏完整版**。下方可直接播放。 [下载原画 MP4](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/product-remake.mp4)
+
+https://github.com/user-attachments/assets/27429d62-abe6-4b4a-902e-dfab2437f2c6
+
 ## 实战演示《当你在桥上目睹了一场背刺》
 
 **开工。** 把参考原片和角色卡交给 Codex。它核对素材、确认要保留的剧情与镜头，再准备分段任务。
