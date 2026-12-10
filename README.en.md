@@ -64,3 +64,9 @@ https://github.com/user-attachments/assets/27429d62-abe6-4b4a-902e-dfab2437f2c6
 Alibaba Cloud Model Studio supplies Qwen3.8 Omni Flash (`qwen3.8-omni-flash`) for analysis and review. Save your own RunningHub Global login in `config/accounts.local.txt` and configure a compatible H3 workflow for generation. The setup agent checks Python, Chrome, FFmpeg, and Playwright on your machine. [Create a Model Studio API key](https://bailian.console.aliyun.com/cn-beijing/settings/api-key) · [RunningHub Global](https://www.runninghub.ai/) · [Full setup guide (Chinese)](AGENT_SETUP.md)
 
 Explore the skills for [remaking reference footage](.agents/skills/ai-short-film-production/SKILL.md), [producing a video from a script](.agents/skills/script-short-film/SKILL.md), and [generating batches on RunningHub](.agents/skills/runninghub-playwright-generate/SKILL.md). Original code and documentation are under the [MIT License](LICENSE). External services and workflow templates have their own terms.
+
+## WeChat community
+
+Scan the QR code to join the Remake Agent WeChat group. This code is valid until December 17.
+
+![QR code for the Remake Agent WeChat group](assets/wechat-group-qr.png)
