@@ -205,9 +205,9 @@ async def watch_preview(page, frame, task, args, target, deadline):
         ensure_assigned(args.log, task)
         state, _ = await task_state(page, str(task["task_id"]))
         item = await preview(frame, task["output_node"])
-        # #144：任务还在跑就不取，等它自己停下（预期在 #151 报错）再下载。
-        settled = task["output_node"] != 144 or state in TERMINAL_STATES
-        if settled and belongs_to_task(item, task, state, args.duration_tolerance):
+        ready = task["output_node"] != 144 or state == "finished"
+        matches = belongs_to_task(item, task, state, args.duration_tolerance)
+        if ready and matches:
             event(args, task, "开始下载")
             try:
                 await save_preview(page, frame, task["output_node"], target, item["key"],
@@ -221,8 +221,9 @@ async def watch_preview(page, frame, task, args, target, deadline):
                 event(args, task, "预览已保存", preview=item["key"], bytes=target.stat().st_size)
                 return True
         elif state in TERMINAL_STATES:
-            if terminal_seen:   # 停下了却没有本次预览：报错不在 #151 之后，是真失败
-                event(args, task, "任务已结束且无本次预览", platform_status=state)
+            if terminal_seen:
+                status = "平台未成功完成" if matches else "任务已结束且无本次预览"
+                event(args, task, status, platform_status=state)
                 return False
             terminal_seen = True
             # Check once more after the status change. The canvas can refresh after the task card.

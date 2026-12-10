@@ -59,7 +59,7 @@ STATE_CN = dict(done="已完成", inflight="已受理", submitting="提交中", 
 RETRIEVAL_LABELS = {"开始下载": "下载中", "取片待重试": "取片待重试", "预览已保存": "验片中",
                     "等待超时，按原任务号续查": "待续查"}
 UNCLEAR = {"提交回执未确认", "提交返回但无已确认任务号"}
-FAILED = {"任务已结束且无本次预览", "本地技术检查未通过", "填写失败", "平台拒绝"}
+FAILED = {"任务已结束且无本次预览", "平台未成功完成", "本地技术检查未通过", "填写失败", "平台拒绝"}
 
 
 # ================================================================ 小工具
@@ -154,6 +154,27 @@ def load_tool_config() -> dict:
         raise ValueError(f"工具配置不是有效的 JSON：{TOOL_CONFIG}（{exc}）") from exc
 
 
+def saved_account() -> tuple[str, str] | None:
+    entry = load_tool_config().get("credentials")
+    if not entry:
+        return None
+    path = absolute(TOOL_CONFIG.parent, entry)
+    if not path.is_file():
+        raise ValueError(f"账号 TXT 不存在：{path}。第一行填写国际版账号，第二行填写密码。")
+    raw = path.read_bytes()
+    try:
+        body = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        body = raw.decode("gb18030")
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if len(lines) == 2:
+        account = re.sub(r"^(?:账号|帐号|邮箱|account|email)\s*[:：]\s*", "", lines[0], flags=re.I)
+        password = re.sub(r"^(?:密码|password)\s*[:：]\s*", "", lines[1], flags=re.I)
+        if account and password:
+            return account, password
+    raise ValueError("账号 TXT 应只填写一组国际版 RunningHub 账号，第一行写账号，第二行写密码。")
+
+
 def tier_megapixels(seconds: float, tiers) -> float:
     for floor, mp in sorted(tiers, key=lambda item: -float(item[0])):
         if seconds >= float(floor):
@@ -164,7 +185,7 @@ def tier_megapixels(seconds: float, tiers) -> float:
 def load_batch(path) -> SimpleNamespace:
     path = Path(path).resolve()
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    # 旧批次仍可读取，公开版使用手动登录的独立档案。
+    # 旧批次仍可读取，账号统一由工具配置登记。
     for legacy in ("account_order", "max_windows", "credentials", "human_wait_minutes"):
         raw.pop(legacy, None)
     unknown = sorted(set(raw) - set(DEFAULTS) - {"name", "jobs"})
@@ -348,6 +369,10 @@ def read_job(path: Path, cfg, slots: int, full: bool = True):
 def check_batch(cfg):
     """检查批次。返回 (jobs, errors, warnings)。有 errors 时不开跑。"""
     errors, warnings = [], []
+    try:
+        saved_account()
+    except (OSError, ValueError) as exc:
+        errors.append(str(exc))
     slots = MAX_SLOTS
     if cfg.output_node not in (144, 161):
         errors.append("output_node 只能是 144 或 161")
@@ -463,14 +488,17 @@ async def connect_session(playwright, s: Session, chrome: str, site, workflow_id
         s.page = pages[0] if pages else await s.context.new_page()
 
 
-async def verify_login(s: Session, site) -> None:
+async def verify_login(s: Session, site, *, auto_login: bool = False) -> None:
     if await site.needs_human(s.page):
         raise RuntimeError("RunningHub 需要人工验证。请在 rh login 打开的窗口完成后再续跑。")
     state = await site.login_state(s.page)
     if state == "unknown":
         raise RuntimeError("RunningHub 登录状态读取失败。确认页面可访问后运行 rh login --check。")
-    if state != "in":
-        raise RuntimeError("请运行 rh login，在浏览器里登录 RunningHub。")
+    if state == "out":
+        account = saved_account() if auto_login else None
+        if not account:
+            raise RuntimeError("请配置国际版账号 TXT，或用 rh login 在浏览器里登录。")
+        await site.login_with_password(s.page, *account)
     account_id = (await site.app_state(s.page)).get("accountId")
     if s.record.account_id and s.record.account_id != account_id:
         raise RuntimeError("当前登录的账号与该档案原有账号不同。请重新登录原账号后续跑。")
@@ -625,7 +653,7 @@ class Run:
         try:
             workflow_id = s.record.editors.get(self.template_id)
             await connect_session(self.pw, s, self.chrome, self.site, workflow_id)
-            await verify_login(s, self.site)
+            await verify_login(s, self.site, auto_login=True)
             self.trace(s.alias, "登录状态", True, "已登录")
             if not await self.open_ready_editor(s):
                 raise RuntimeError("编辑页加载失败。可用 rh doctor 批次.json 定位卡住的步骤。")

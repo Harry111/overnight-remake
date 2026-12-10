@@ -61,6 +61,6 @@ https://github.com/user-attachments/assets/27429d62-abe6-4b4a-902e-dfab2437f2c6
 
 ## 首次准备
 
-百炼负责读片和审片，用 Qwen3.8 Omni Flash。RunningHub 负责生成视频，用你自己的账号和兼容 H3 工作流。安装 Agent 会检查本机的 Python、Chrome、FFmpeg 和 Playwright。 [申请百炼 Key](https://bailian.console.aliyun.com/cn-beijing/settings/api-key) · [RunningHub](https://www.runninghub.ai/) · [完整安装步骤](AGENT_SETUP.md)
+百炼用 Qwen3.8 Omni Flash（`qwen3.8-omni-flash`）读片和审片。视频由 RunningHub 国际版生成，把自己的账号和密码存入本地 `config/accounts.local.txt`，再登记已有的兼容 H3 工作流。安装 Agent 会检查本机的 Python、Chrome、FFmpeg 和 Playwright。 [申请百炼 Key](https://bailian.console.aliyun.com/cn-beijing/settings/api-key) · [RunningHub 国际版](https://www.runninghub.ai/) · [完整安装步骤](AGENT_SETUP.md)
 
 技能入口见 [参考片复刻](.agents/skills/ai-short-film-production/SKILL.md)、[按剧本制片](.agents/skills/script-short-film/SKILL.md) 和 [RunningHub 批量生成](.agents/skills/runninghub-playwright-generate/SKILL.md)。原创代码与文档采用 [MIT 许可证](LICENSE)。工作流模板和外部服务适用各自的授权与条款。

@@ -1,7 +1,7 @@
 """RunningHub 网页结构相关的代码全部放在这里。
 
 网站改版后用 `python -X utf8 rh.py doctor 批次.json` 定位失效的入口或控件。
-工作流导入通过 Playwright 的文件选择接口，登录由用户在专用窗口完成。
+工作流导入通过 Playwright 的文件选择接口。密码登录使用用户的本地配置，人工验证由用户在专用窗口完成。
 """
 
 from __future__ import annotations
@@ -191,6 +191,48 @@ async def login_state(page) -> str:
     if await login_modal_open(page) or await page.get_by_text(HEADER_LOGIN).filter(visible=True).count():
         return "out"
     return "unknown"
+
+
+async def login_with_password(page, account: str, password: str) -> None:
+    """在国际版网站的登录表单使用已配置的单一账号。"""
+    if not await _goto(page, HOME_URL):
+        raise RuntimeError("RunningHub 首页打不开。")
+    address = urlsplit(page.url)
+    if address.scheme != "https" or address.hostname not in ("www.runninghub.ai", "runninghub.ai"):
+        raise RuntimeError("RunningHub 登录页地址异常。")
+    manual = "请在 rh login 打开的窗口完成 RunningHub 的登录或人工验证，再续跑原批次。"
+    try:
+        if await needs_human(page):
+            raise RuntimeError(manual)
+        password_box = page.locator("input[type=password]").filter(visible=True)
+        if not await login_modal_open(page) and not await password_box.count():
+            opener = page.get_by_role("button", name=HEADER_LOGIN).filter(visible=True)
+            if not await opener.count():
+                opener = page.get_by_text(HEADER_LOGIN).filter(visible=True)
+            await opener.first.click(timeout=8000)
+        if not await password_box.count():
+            switch = page.get_by_text(re.compile(r"^\s*(密码登录|Password Login|Log in with password)\s*$", re.I))
+            await switch.filter(visible=True).first.click(timeout=12000)
+        account_box = page.locator(
+            "input[type=email], input[placeholder*=邮箱], input[placeholder*=账号], "
+            "input[placeholder*=mail i], input[name*=email i]"
+        ).filter(visible=True)
+        await password_box.first.wait_for(state="visible", timeout=10000)
+        if await needs_human(page):
+            raise RuntimeError(manual)
+        await account_box.first.fill(account, timeout=8000)
+        await password_box.fill(password, timeout=8000)
+        button = page.get_by_role("button", name=re.compile(r"^\s*(登录|立即登录|Log ?in|Sign ?in)\s*$", re.I))
+        await button.filter(visible=True).last.click(timeout=8000)
+        for _ in range(30):
+            if await needs_human(page):
+                raise RuntimeError(manual)
+            if (await app_state(page)).get("loggedIn"):
+                return
+            await page.wait_for_timeout(500)
+    except Error:
+        raise RuntimeError(manual) from None
+    raise RuntimeError("RunningHub 登录未完成。请核对本地账号 TXT 或在 rh login 窗口检查。")
 
 
 async def workspace_url(page) -> str | None:

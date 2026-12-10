@@ -1,4 +1,5 @@
 {
+  "credentials": "accounts.local.txt",
   "default_workflow": "v2",
   "workflows": {
     "v2": {"file": "workflows/v2.json", "output_node": 144}

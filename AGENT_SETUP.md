@@ -33,43 +33,23 @@ python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py docto
 python -X utf8 .agents/skills/ai-short-film-production/scripts/omni.py --ping
 ```
 
-## 4. 在独立浏览器里登录 RunningHub
+## 4. 保存国际版 RunningHub 账号
 
-1. 请用户在 RunningHub 注册或登录自己已有的账号，确认有权限运行目标工作流。如需补额度，让用户在网站确认金额和付款。让用户在脚本打开的专用 Chrome 窗口完成登录和必要验证。浏览器档案保留登录状态。平台要求重新验证时，用同一档案重新登录。 [RunningHub](https://www.runninghub.ai/) · [平台条款](https://www.runninghub.ai/defray-protocol)
-2. 先运行 `login` 打开窗口。用户完成后运行 `login --check`，确认 Agent 和用户操作的是同一个本地档案。安装只使用这一个账号。
+请用户在国际版 RunningHub 注册，或者使用自己已有的邮箱和密码。首次注册和平台要求的人工验证由用户在网站完成。 [RunningHub 国际版](https://www.runninghub.ai/) · [平台条款](https://www.runninghub.ai/defray-protocol)
 
-```sh
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py login
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py login --check
+仅在目标配置尚无时把 `config/tools.example.json` 复制为 `config/tools.local.json`。用工具配置里的 `credentials` 字段登记账号 TXT，默认是同目录的 `config/accounts.local.txt`。建好空白文件后，让用户在自己的编辑器中按下面的两行格式填写并保存。密码留在本地文件，由生产脚本读取。安装使用一组账号。
+
+```text
+你的国际版 RunningHub 登录邮箱
+你的 RunningHub 密码
 ```
 
-## 5. 配好 V2 工作流
+脚本运行时复用已有登录状态。需要重新登录时，脚本从 TXT 填写账号和密码。遇到平台验证时，用 `rh login` 打开同一浏览器档案，让用户完成验证，再续跑原批次。
 
-1. 优先使用用户已有、可运行的 MiniMax H3 Ref2VA 工作流（用图作参考生成视频）。没有时，请用户在 RunningHub 工作流广场搜索 MiniMax H3、Ref2VA 或多参视频，打开有权限使用的模板，在画布的保存或导出菜单获取带 `nodes` 的工作流 JSON。当前 V2 配置匹配可设提示词、参考图、时长和分辨率的模板，成片输出是 `VHS_VideoCombine` 的 #144。用户已有其他兼容模板时，按实际设置登记；带货模板的 #161 单独登记。
-2. 保存 V2 JSON 到 `config/workflows/v2.json`。首次把 `config/tools.example.json` 复制为 `config/tools.local.json`。已存在时保留其他条目，只补缺的模板和输出节点。文件中的路径相对 `config/tools.local.json`。Agent 检查 JSON 的 `nodes` 和 #144，并在下一步用 `rh check` 验证实际图槽和输入节点。拿不到兼容模板时，把这一项留在进度文件的待完成处。
+## 5. 配置 V2 工作流
 
-## 6. 用 10 秒示例跑通读片、生成和下载
+优先沿用用户已经取得、有权使用的标准 V2 工作流，也可以在 `config/tools.local.json` 登记自己的兼容模板。公开仓库当前提供 V2 的配置示例，工作流 JSON 由用户提供。RunningHub 额度按平台实际运行条件结算。 [RunningHub 付费规则](https://www.runninghub.ai/defray-protocol)
 
-1. 把 `examples/first-run/` 复制到仓库内已忽略的 `生产/首次验收/`。里面有原创动画、原音和单独的蓝杯参考图。先用 FFmpeg 或 ffprobe 确认 `reference.mp4` 可读，约 10 秒，包含音轨。已做过的试跑沿用原目录和任务记录，避免再次扣除生成额度。
-2. 得到用户的试跑授权后运行以下命令。查看返回的画外对白和蓝杯动作是否对应原片。把结果里的 H3 六字段正文提取到 `生产/首次验收/h3.txt`，核对 10 秒、`<Picture 1>` 指向 `cup.png`、人物在画外、声音和字幕要求。用 `rh check` 检查本地文件和模板，用 `rh doctor 批次 --fill 01_V1` 验证已登录、模板能打开、字段能写入和读回。`doctor` 会打开或导入工作流并试填，生成从 `start` 开始。
+默认模板路径是 `config/workflows/v2.json`。其他模板可在 `workflows` 下另建条目，填写文件路径和成片输出节点。配置里相对路径以 `config/tools.local.json` 所在目录为起点。V2 默认输出节点为 `VHS_VideoCombine` #144。
 
-```sh
-python -X utf8 .agents/skills/ai-short-film-production/scripts/omni.py --mode h3 --brief "生产/首次验收/brief.md" --video "生产/首次验收/reference.mp4" --output "生产/首次验收/omni-result.txt"
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py check "生产/首次验收/batch.json"
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py doctor "生产/首次验收/batch.json" --fill 01_V1
-```
-
-3. 本地检查和试填过关后，提交这一个 10 秒片段。记录收到的任务号，按同一批次续查。只有 `结果/01_V1.mp4` 已下载、可播放且音轨检查通过，才把云端试跑记为通过。若用户跳过试跑，记录本地检查结果与云端未验证的环节。
-
-```sh
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py start "生产/首次验收/batch.json"
-python -X utf8 .agents/skills/runninghub-playwright-generate/scripts/rh.py wait "生产/首次验收/batch.json"
-```
-
-## 7. 把控制权交还给用户
-
-告诉用户安装和试跑各走到了哪一步、示例视频存在哪。给用户下面三句可以照抄的任务，提醒把素材实际路径带上。需要继续调画风、做新故事或过夜批量时，打开 [使用手册](USER_GUIDE.md)。
-
-- 换人物。用复刻智能体重做这条参考片。保留剧情、台词和场景，男女主各换成我给的一张角色卡。
-- 换画风。把这条片做成暖色 3D 动画。保留关键动作、原有画幅和切镜节奏，统一加字幕。
-- 换故事。以这条片为参考，保留开场悬念和最后的翻转。先给我选一个新故事，选好后做成片。
+确认配置文件、账号 TXT 和模板路径后，安装步骤结束。用户需要验证时可自行使用一段素材，按使用手册发起任务。 [使用手册](USER_GUIDE.md)
