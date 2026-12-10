@@ -1,10 +1,23 @@
-# 一夜复刻 · Overnight Remake
+# 复刻智能体 · Remake Agent
 
-**睡前交一条参考视频，早上来看你的版本。**
+简体中文 · [English](README.en.md)
 
-告诉 Codex 要保留什么、换掉什么。它会带着原声拆镜头，换角色、换画风或重编故事，批量生成后审片、局部返修，再剪成 MP4。
+**像真人一样复刻视频，比真人快一百倍。**
 
-[让 Agent 带你安装](#把这句话发给你的-agent) · [使用手册](USER_GUIDE.md)
+它会看片、会听声音、会挑错、会返工。
+
+拆片 → 改编 → 角色卡 → 分镜 → 批量生成 → 逐段审片返修 → 剪辑成片
+
+**换人物 · 换画风 · 换故事 · 复刻程度由你定**
+
+## 复制这句话给你的 Codex，它会带你装好
+
+```text
+请阅读 https://github.com/Harry111/overnight-remake/blob/main/AGENT_SETUP.md ，按里面的步骤帮我安装和配置。
+需要我在网页操作的地方，请告诉我点哪里，并在我完成后帮我验证。
+```
+
+Codex 和 Claude Code 都可用。 [安装说明](AGENT_SETUP.md) · [使用手册](USER_GUIDE.md)
 
 ## 复刻成片效果
 
@@ -15,16 +28,6 @@
 也可以直接在下方播放。 [下载原画 MP4](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/bridge-remake.mp4)
 
 https://github.com/user-attachments/assets/884cf8b1-0a35-40ab-8394-d0eeaec1ba51
-
-## 把这句话发给你的 Agent
-
-在本机 Codex 或 Claude Code 里发送下面这句话，让它替你安装，带你申请百炼 Key、登录 RunningHub、检查工作流和试跑第一段。
-
-```text
-请阅读 https://github.com/Harry111/overnight-remake/blob/main/AGENT_SETUP.md ，按里面的步骤帮我安装和配置。需要我在网页操作的地方，请告诉我点哪里，并在我完成后帮我验证。
-```
-
-[安装说明](AGENT_SETUP.md) · [使用手册](USER_GUIDE.md)
 
 ## 实战演示《当你在桥上目睹了一场背刺》
 
@@ -48,7 +51,7 @@ https://github.com/user-attachments/assets/884cf8b1-0a35-40ab-8394-d0eeaec1ba51
 
 **整场戏带原声一起读。** 百炼 Qwen3.8 Omni Flash 同时接收画面和音频。它可以沿着完整场次找停顿、反应和转场，把谁开口、语气怎么变、在哪个动作后切镜写入每段提示词。Codex 核对关键对白和跨段接续，生成后按时码检查，必要时只重做出问题的一段。 [Qwen-Omni 视频理解](https://help.aliyun.com/zh/model-studio/qwen-omni)
 
-**提交后可以过夜跑。** 后台脚本用已登录的 RunningHub 档案依次提交、取片和检查。已经受理的任务按任务号续查。Agent 任务保持运行时，会接着审片、返修和剪辑。电脑需保持在线，交片时间取决于片长、队列和返修量。 [使用手册](USER_GUIDE.md#过夜任务与交付)
+**过夜批量制作。** 晚上布置下去，早上收一批审好的成片。让电脑和 Agent 任务保持运行，后台脚本负责提交、取片和续查，Agent 接着审片、返修和剪辑。标语中的「一百倍」是宣传表达。实际交片时间取决于片长、平台排队和返修量。 [使用手册](USER_GUIDE.md#过夜任务与交付)
 
 ## 首次准备
 
