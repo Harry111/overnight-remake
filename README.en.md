@@ -10,6 +10,8 @@ Analyze the reference → Adapt it → Prepare character sheets → Storyboard �
 
 **Swap characters · Change the visual style · Rewrite the story · Choose how closely to follow the reference**
 
+![Workflow and key highlights: content layer reads and segments footage, writes prompts, prepares reference images; production layer batch-submits across accounts, retrieves from node #144, reviews and edits; cost-saving via account rotation, daily credits, failed-task retrieval, no double charging, and resolution step-down](assets/overview.jpg)
+
 ## Copy this into Codex to set it up
 
 ```text
