@@ -1,0 +1,8 @@
+{
+  "credentials": "accounts.local.txt",
+  "default_workflow": "v2",
+  "workflows": {
+    "v2": {"file": "workflows/v2.json", "output_node": 144}
+  },
+  "megapixels_tiers": [[20, 0.9], [10, 1.0], [0, 1.2]]
+}

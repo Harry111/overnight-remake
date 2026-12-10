@@ -1,0 +1,21 @@
+# H3 Ref2VA prompt conventions for this project
+
+Write the six fields in the order below. Directions are in English. Keep dialogue and in-scene lettering in their original language.
+
+subject_definitions:
+Name the characters, locations and props. Each <Picture N> points to the Nth uploaded image. Use the same labels everywhere and distinguish the reference's role from the shot timeline.
+
+summary:
+Start with [reference generation]. Give the duration, aspect ratio, scene objective and audio instructions.
+
+retention_analysis:
+For each reference, specify what to carry through and what to change. Identify the relevant shot for any reference that only matters to part of the segment.
+
+detailed_description:
+Start the segment at 00:00.000 and label each shot [Shot N]. Describe the framing, camera motion, actions in order, sound cues and the state at the cut. Put exact dialogue in <d>[Language] line</d>. Place the speaker, tone and observable listener reaction outside that tag. A line that starts in one segment should only contain the words spoken in that segment. State the hand, eyeline or prop position at the join when the next segment depends on it.
+
+overall_soundscape:
+Describe environmental sound, the source of off-screen voices and the timing of key effects.
+
+non_diegetic_music:
+Describe the requested score. Use N/A for dialogue and effects only or for a score added in editing.
