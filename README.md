@@ -4,6 +4,18 @@
 
 告诉 Codex 要保留什么、换掉什么。它会带着原声拆镜头，换角色、换画风或重编故事，批量生成后审片、局部返修，再剪成 MP4。
 
+[让 Agent 带你安装](#把这句话发给你的-agent) · [使用手册](USER_GUIDE.md)
+
+## 复刻成片效果
+
+**《当你在桥上目睹了一场背刺》 · 35.875 秒完整版**
+
+### [▶ 打开独立播放页](examples/bridge/WATCH.md)
+
+也可以直接在下方播放。 [下载原画 MP4](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/bridge-remake.mp4)
+
+https://github.com/user-attachments/assets/884cf8b1-0a35-40ab-8394-d0eeaec1ba51
+
 ## 把这句话发给你的 Agent
 
 在本机 Codex 或 Claude Code 里发送下面这句话，让它替你安装，带你申请百炼 Key、登录 RunningHub、检查工作流和试跑第一段。
@@ -12,7 +24,7 @@
 请阅读 https://github.com/Harry111/overnight-remake/blob/main/AGENT_SETUP.md ，按里面的步骤帮我安装和配置。需要我在网页操作的地方，请告诉我点哪里，并在我完成后帮我验证。
 ```
 
-[安装说明](AGENT_SETUP.md) · [使用手册](USER_GUIDE.md) · [下载完整效果片](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/bridge-remake.mp4)
+[安装说明](AGENT_SETUP.md) · [使用手册](USER_GUIDE.md)
 
 ## 实战演示《当你在桥上目睹了一场背刺》
 
@@ -20,7 +32,7 @@
 
 ![开工截图，用户提交参考视频与角色图，Codex 正在核对素材](examples/bridge/start.png)
 
-**交片。** 分段生成后审片、拼接、配对白和音效，统一加字幕。下面是交付截图，成片时长 35.875 秒。 [完整 MP4](https://github.com/Harry111/overnight-remake/releases/download/v0.2.0/bridge-remake.mp4)
+**交片。** 分段生成后审片、拼接、配对白和音效，统一加字幕。
 
 ![交付截图，Codex 给出成片，右侧显示带字幕的视频画面](examples/bridge/finished.png)
 
