@@ -1,8 +1,12 @@
 .env
 .env.*
 config/tools.local.json
+config/omni.local.json
+config/omni-usage.local.jsonl
+config/setup-progress.local.md
 config/accounts.local.txt
 config/workflows/
+.claude/skills/
 __pycache__/
 *.pyc
 .venv/

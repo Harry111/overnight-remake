@@ -1,0 +1,9 @@
+{
+  "name": "首次安装验收",
+  "workflow": "v2",
+  "jobs": ["job.json"],
+  "aspect": "16:9",
+  "megapixels": 0.5,
+  "require_audio": true,
+  "log": "结果/生成记录.jsonl"
+}

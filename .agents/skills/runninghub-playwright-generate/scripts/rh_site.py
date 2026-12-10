@@ -1,19 +1,7 @@
 """RunningHub 网页结构相关的代码全部放在这里。
 
-2026-11-28：egge-bf13 验证工作流画布、Lite/Plus 按钮和 S01_V2 试填读回。
-2026-11-29：m4ir-b41c 原窗口验证活动弹窗关闭、任务列表展开和 Plus 按钮可点击，01_V1 试填读回通过。
-2026-11-28：xanh-2099 验证「登录领积分」可自动登录并通过账号核对。新导入的画布加载超时后继续加载，在原窗口完成模板、Lite/Plus 和 S01_V2 试填核对。每日积分结果待确认。
-2026-11-28：alex-afce 原地复用编辑页，确认每日积分已领、福利弹窗关闭和 CREDIT_TEST_V2 试填通过；xanh-2099 在编辑页实测点击「领取积分」后显示「已领取」。
-2026-11-28：Claude 在未登录页面核实：站内路由有 /zh-cn/workspace、/zh-cn/workflow/:id，没有 /zh-cn/login；
-  登录状态和用户信息在站内 Pinia 的 user 仓库（isHasUserInfo、userInfo）；
-  登录弹窗在点击「登录/注册」后才去加载 Google 登录和人机验证组件，出现得慢，要多等。
-
-标了 CALIBRATE 的地方取决于网站当前的页面结构，需要在真实浏览器里核对一次：
-运行 `python -X utf8 rh.py doctor 批次.json`，哪一步失败就只改这里对应的那一处。
-调度、账号、日志等其他文件不因网页改版而修改。
-
-每个函数都要做到：不弹系统文件框、不依赖窗口焦点、不用剪贴板，
-多个浏览器窗口同时运行时互不干扰。
+网站改版后用 `python -X utf8 rh.py doctor 批次.json` 定位失效的入口或控件。
+工作流导入通过 Playwright 的文件选择接口，登录由用户在专用窗口完成。
 """
 
 from __future__ import annotations
@@ -30,12 +18,8 @@ BASE = "https://www.runninghub.ai"
 LOCALE = "zh-cn"
 
 HOME_URL = f"{BASE}/{LOCALE}"
-# 已核实（2026-11-28）：网站没有独立登录页，/zh-cn/login 是 404。登录是首页弹窗，
-# 默认是“邮箱 + 验证码”，要先点弹窗左下角的「密码登录」才出现密码框，登录按钮是「立即登录」。
-LOGIN_URL = HOME_URL
 # 能看到“我的工作流”列表的工作台页面（站内路由表里已核实存在）。
 WORKSPACE_URL: str | None = f"{BASE}/{LOCALE}/workspace"
-# 首页和编辑页均可从顶栏的「福利」打开福利中心。
 
 WORKFLOW_ID = re.compile(r"/workflow/(\d{6,})")
 
@@ -61,13 +45,10 @@ CREDIT_MSG = re.compile(
 )
 AUTH_MSG = re.compile(r"登录|未登录|重新登录|token|unauthori[sz]ed|限制|封禁|冻结|forbidden", re.I)
 
-# 登录页上表示“平台明确拒绝”的提示。命中才会删号，宁缺勿滥。CALIBRATE
-LOGIN_REJECTED = re.compile(r"密码错误|账号或密码|帐号或密码|账号不存在|限制登录|已被封禁|账号已冻结|账号异常")
 # 需要人工完成的验证。
 HUMAN_CHECK_TEXT = re.compile(r"安全验证|请完成验证|拖动滑块|人机验证|向右滑动|点击完成验证")
 HUMAN_CHECK_FRAME = re.compile(r"captcha|geetest|turing|verify|nc_|slide", re.I)
 
-LOGIN_BUTTON = re.compile(r"^\s*(登\s*录|立即登录|Log ?in|Sign ?in)\s*$", re.I)
 IMPORT_BUTTON = re.compile(r"^\s*(导入|导入工作流|Import(?: workflow)?)\s*$", re.I)
 
 
@@ -163,13 +144,13 @@ _APP_STATE_JS = r"""
   const user = pinia?._s?.get('user');
   if (!user) return {ready: false};
   const info = user.userInfo || {};
-  return {ready: true, loggedIn: !!(user.isHasUserInfo && info.id), info: JSON.stringify(info)};
+  return {ready: true, loggedIn: !!(user.isHasUserInfo && info.id), accountId: info.id ? String(info.id) : null};
 }
 """
 
 
 async def app_state(page) -> dict:
-    """读站内 Pinia 的 user 仓库：ready 站内状态可读 / loggedIn 已登录 / info 用户信息 JSON。"""
+    """读站内 Pinia 的 user 仓库：ready 站内状态可读 / loggedIn 已登录 / accountId 用于核对是否仍为同一账号。"""
     try:
         return await page.evaluate(_APP_STATE_JS) or {"ready": False}
     except Error:
@@ -248,22 +229,6 @@ async def goto_workspace(page) -> bool:
     return bool(url) and await _goto(page, url) and not await is_not_found(page)
 
 
-async def identity_matches(page, username: str) -> bool | None:
-    """核对窗口里登录的就是这个账号。True 一致 / False 不一致 / None 无法判断。
-
-    读站内 user 仓库里的用户信息：包含这个账号即一致；里面有别的邮箱而没有这个账号即不一致。
-    """
-    state = await app_state(page)
-    if not state.get("loggedIn"):
-        return None
-    info = (state.get("info") or "").lower()
-    if username.lower() in info:
-        return True
-    if re.search(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", info):
-        return False
-    return None
-
-
 async def needs_human(page) -> bool:
     if await _visible(page, HUMAN_CHECK_TEXT):
         return True
@@ -276,108 +241,6 @@ async def needs_human(page) -> bool:
         except Error:
             continue
     return False
-
-
-async def _login_form_shown(page) -> bool:
-    if await login_modal_open(page):
-        return True
-    try:
-        return (await page.locator("input[type=password]").filter(visible=True).count() > 0
-                or await page.get_by_text("密码登录", exact=True).filter(visible=True).count() > 0)
-    except Error:
-        return False
-
-
-async def _feedback_text(page) -> str:
-    """只读提示类区域（弹窗、全局提示、表单报错），避免把首页的宣传文字当成登录结果。"""
-    try:
-        parts = await page.locator(
-            ".ant-message, .ant-notification, .ant-modal, [role=dialog], .ant-form-item-explain"
-        ).all_inner_texts()
-        return " ".join(parts)
-    except Error:
-        return ""
-
-
-async def login(page, username: str, password: str) -> tuple[str, str]:
-    """在首页登录弹窗里用“密码登录”登录。返回 (结果, 说明)。
-
-    结果：ok 已登录 / human 人机验证（会删号） / rejected 平台明确拒绝（会删号）/ unknown 其他情况（不删号）。
-    弹窗在点击后才加载 Google 登录和人机验证组件，所以点击后最多等 12 秒，没出来再点一次。
-    """
-    await desktop_size(page)
-    if not await _goto(page, HOME_URL):
-        return "unknown", "首页打不开"
-    for _ in range(6):                       # 有时首页会自己弹出登录窗口
-        if await _login_form_shown(page):
-            break
-        await page.wait_for_timeout(500)
-    attempt = 0
-    while not await _login_form_shown(page) and attempt < 2:
-        attempt += 1
-        opener = page.get_by_role("button", name=HEADER_LOGIN).filter(visible=True)
-        if not await opener.count():
-            opener = page.get_by_text(HEADER_LOGIN).filter(visible=True)
-        if not await opener.count():
-            return "unknown", "首页上没找到「登录/注册」按钮"
-        await opener.first.click(timeout=8000)
-        for _ in range(24):
-            await page.wait_for_timeout(500)
-            if await _login_form_shown(page):
-                break
-    if not await _login_form_shown(page):
-        return "unknown", "点了两次「登录/注册」，各等 12 秒，登录窗口都没有出现"
-
-    pass_box = page.locator("input[type=password]").filter(visible=True)
-    if not await pass_box.count():
-        switch = page.get_by_text("密码登录", exact=True).filter(visible=True)
-        if await switch.count():
-            await switch.first.click(timeout=5000)
-        try:
-            await pass_box.first.wait_for(state="visible", timeout=10000)
-        except (PlaywrightTimeout, Error):
-            return "unknown", "点了「密码登录」后仍没有密码框"
-    user_box = page.locator(
-        "input[type=email], input[placeholder*=邮箱], input[placeholder*=账号], input[placeholder*=帐号],"
-        "input[placeholder*=mail i], input[name*=email i], input[name*=user i]"
-    ).filter(visible=True)
-    if await user_box.count() < 1 or await pass_box.count() != 1:
-        return "unknown", f"输入框数量不对（账号框 {await user_box.count()} 个，密码框 {await pass_box.count()} 个）"
-    await user_box.first.fill(username, timeout=8000)
-    await pass_box.fill(password, timeout=8000)
-
-    messages: list[str] = []
-
-    async def collect(response):
-        if "login" in response.url.lower() and response.request.method == "POST":
-            try:
-                data = await response.json()
-                messages.append(str(data.get("msg") or data.get("message") or ""))
-            except Exception:
-                pass
-
-    page.on("response", collect)
-    try:
-        button = page.get_by_role("button", name=LOGIN_BUTTON).filter(visible=True)
-        if await button.count() < 1:
-            return "unknown", "没找到「立即登录」按钮"
-        await button.first.click(timeout=8000)
-        for _ in range(50):                  # 最多约 25 秒
-            await page.wait_for_timeout(500)
-            if await needs_human(page):
-                return "human", "需要人工完成验证"
-            if (await app_state(page)).get("loggedIn"):
-                return "ok", ""
-            hit = LOGIN_REJECTED.search(" ".join(messages) + " " + await _feedback_text(page))
-            if hit:
-                return "rejected", hit.group(0)
-    finally:
-        page.remove_listener("response", collect)
-    state = await login_state(page)
-    if state == "in":
-        return "ok", ""
-    detail = " ".join(m for m in messages if m)[:80]
-    return "unknown", "点了登录后仍是未登录状态" + (f"（接口提示：{detail}）" if detail else "")
 
 
 # ---------------------------------------------------------------- 工作流
@@ -562,41 +425,3 @@ async def ensure_task_panel(page) -> None:
                 detail = "；".join(click_errors) or "force=True 点击后按钮仍位于收起位置"
                 raise RuntimeError(f"任务列表展开失败：force=True 点击后仍未确认面板展开；{detail}")
     await page.locator("button.run-btn").first.wait_for(state="visible", timeout=PREP_TIMEOUT_MS)
-
-
-# ---------------------------------------------------------------- 福利
-
-async def claim_daily(page) -> tuple[str, str]:
-    """点福利中心的领取按钮，以可见的「已领取」核对结果。"""
-    title = page.get_by_text("福利中心", exact=True)
-    dialog = page.locator(".ant-modal, [role=dialog]").filter(has=title).filter(visible=True).last
-    if not await dialog.count():
-        welfare = page.get_by_text("福利", exact=True).filter(visible=True)
-        try:
-            await welfare.click(timeout=8000)
-            await dialog.wait_for(timeout=10000)
-        except (PlaywrightTimeout, Error):
-            return "unknown", "未能从顶栏打开福利中心"
-
-    claim = dialog.get_by_role("button", name="领取积分", exact=True).filter(visible=True)
-    claimed = dialog.get_by_text("已领取", exact=True).filter(visible=True)
-    try:
-        try:
-            await claim.or_(claimed).first.wait_for(timeout=10000)
-            if await claimed.count() and not await claim.count():
-                return "already", "福利中心的每日登录积分显示「已领取」"
-            await claim.click(timeout=8000)
-            await claimed.wait_for(timeout=10000)
-            return "claimed", "点击「领取积分」后，每日登录积分显示「已领取」"
-        except (PlaywrightTimeout, Error):
-            return "unknown", "福利中心未显示可确认的领取结果"
-    finally:
-        if await dialog.count():
-            close = dialog.locator(".ant-modal-close").or_(
-                dialog.get_by_role("button", name=re.compile(r"^(Close|关闭|[×✕✖])$", re.I))
-            ).filter(visible=True)
-            if await close.count() == 1:
-                await close.click(timeout=5000)
-            else:
-                await page.keyboard.press("Escape")
-            await dialog.wait_for(state="hidden", timeout=5000)

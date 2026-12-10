@@ -95,10 +95,10 @@ description: 用于以参考视频为基础复刻或改编 AI 剧情短片、课
       </completion_conditions>
     </stage>
     <stage id="generation_and_retrieval" order="5" title="分段生成和取片">
-      <step><emphasis>生产全部交给 <reference href="../runninghub-playwright-generate/SKILL.md">RunningHub 批量生成</reference> 的 <code>rh.py</code>。不要手点网页，不要自己开浏览器窗口，不要自己写网页脚本。</emphasis> 开窗、登录、加载工作流、填写读回、提交、等任务停下后取片、验片、关窗、删失效号和防重复扣费，都由脚本完成。</step>
-      <step>每段写一份任务文件（提示词文件、按 Picture 顺序带用途的参考图、时长、成片路径），整批写一份批次文件。按音频方案决定是否必须保留模型输出的音轨，需保留时设 <code>require_audio</code> 为 <code>true</code>。账号方向按用户这次的说法填写：“从后往前”填 <code>from_end</code>，“从前往后”填 <code>from_start</code>。工作流按开工选项写 <code>workflow</code>（默认 <code>v2</code>）。V2 短片在批次文件显式填 <code>megapixels: 0.5</code>，项目另有要求时按定稿填写。默认 Plus 档。先运行 <code>rh check</code>，改到通过。</step>
+      <step><emphasis>生产全部交给 <reference href="../runninghub-playwright-generate/SKILL.md">RunningHub 批量生成</reference> 的 <code>rh.py</code>。不要手点网页，不要自己开浏览器窗口，不要自己写网页脚本。</emphasis> 脚本复用已登录的 Chrome 档案，自动加载工作流、填写读回、提交、取片、技术校验和关窗。</step>
+      <step>每段写一份任务文件（提示词文件、按 Picture 顺序带用途的参考图、时长、成片路径），整批写一份批次文件。按音频方案决定是否必须保留模型输出的音轨，需保留时设 <code>require_audio</code> 为 <code>true</code>。工作流按开工选项写 <code>workflow</code>（默认 <code>v2</code>）。V2 短片在批次文件显式填 <code>megapixels: 0.5</code>，项目另有要求时按定稿填写。默认 Plus 档。先运行 <code>rh check</code>，改到通过。</step>
       <step><emphasis>按开工选项的生产节奏提交。</emphasis> B 方案先生成画面及所需的新对白、音效和环境声。用原片配乐时，原曲素材的分离、试听与复用在后期核验。需要用户先验收音乐或有必须依赖原曲的声画卡点时，按项目要求处理。选「先试跑一段」时，用 <code>rh start --only 试片段</code> 加 <code>rh wait</code> 只跑这一段，出片后按单段审核规则审。试片验证三件事：这套时长和分辨率能取回可用视频；角色长相、画风、表演基准和语气对路；“不能发生的事”锁得住。通过后只修正试片结论涉及的提示词，核对受影响的接点后再 <code>rh start</code> 全部。默认直接批量，<code>rh check</code> 通过就对原批次运行 <code>rh start</code>。</step>
-      <step>提交后继续循环运行 <code>rh wait</code>，有【新成片】就按单段规则审核，后台继续生成。等待返回时若后台仍在运行，继续等待或用 <code>rh status</code> 核对原任务。后台结束后读汇总，按 RunningHub 技能处理可恢复的失败或待续查任务，取齐已验片的段落后接着剪辑交付。窗口准备失败、需要校准或同一错误出现两次时，按 RunningHub skill 派 doctor 子 agent，不要自己摸索网页。</step>
+      <step>提交后继续循环运行 <code>rh wait</code>，有【新成片】就按单段规则审核，后台继续生成。等待返回时若后台仍在运行，继续等待或用 <code>rh status</code> 核对原任务。后台结束后读汇总，按 RunningHub 技能处理可恢复的失败或待续查任务，取齐已验片的段落后接着剪辑交付。窗口准备失败、需要校准或同一错误出现两次时，按 RunningHub skill 运行 rh doctor，按已定位的问题排查。</step>
       <step>V2 短片在平台显示 <code>failed</code> 且本次 #144 无预览时，按实测通常是显存不足。接近 30 秒的长段（28–30 秒）在原片中点附近找自然换场或切镜，按该切点拆成两段，各自新建任务并以 0.5 MP 提交，保住完整动作和对白。其余 0.5 MP 片段由脚本降至 0.4 MP 重跑一次。仍失败时先查任务回执，再视需要检查时长和参考图。其他状态按 <reference href="references/runninghub.md">RunningHub 生产</reference> 处理。</step>
       <completion_conditions>
         <condition><code>rh wait</code> 报告的【新成片】已经通过脚本的技术检查（归属、时长、画幅、音轨、解码），可以直接进入单段内容审核；可见水印在内容审核时顺带看。汇总里没有未处理的失败、回执不明或保留窗口。</condition>
@@ -106,7 +106,7 @@ description: 用于以参考视频为基础复刻或改编 AI 剧情短片、课
     </stage>
     <stage id="review_and_delivery" order="6" title="审片、返修、剪辑和交付">
       <step><emphasis>单段审核</emphasis>按 <reference href="references/h3-and-review.md">H3 写法与审核</reference> 顺看成片，逐项核对穿帮和定稿的硬性要求。有对白时，按 <reference href="references/audio.md">音效、配乐与后期</reference> 核对定稿台词、说话人、听感和目标音轨的声画同步。无对白时核对计划保留的音乐、动作音与画面。结论追加到项目的 <code>审片记录.md</code>：通过的段写一行。已发现的小瑕疵只记时码和现象，交片时简单汇报。严重问题记录时码、改法和通过条件。后期才能核实的声音标为待复核。</step>
-      <step><emphasis>返修</emphasis>按 <code>quality_first</code> 自行处理严重问题，只在用户看完并要求返修时处理小瑕疵。记录需要修的问题、时码和通过条件。<emphasis>先想能不能在剪辑时处理</emphasis>：只有达到返修标准的问题才进入剪辑处理。局部剪辑能解决且仍讲得通时，沿用生成片处理。确实需要重出时回查实际提交的提示词与参考图，精修并审过后按授权只重跑受影响片段。已获用户验收的画面沿用最新确认的结论。平台和下载错误走生产排查。</step>
+      <step><emphasis>返修</emphasis>按 <code>quality_first</code> 自行处理严重问题，只在用户看完并要求返修时处理小瑕疵。记录需要修的问题、时码和通过条件。<emphasis>先看能否用局部剪辑处理</emphasis>。局部剪辑能解决且仍讲得通时，沿用生成片处理。确实需要重出时回查实际提交的提示词与参考图，精修并审过后按授权只重跑受影响片段。已获用户验收的画面沿用最新确认的结论。平台和下载错误走生产排查。</step>
       <step><emphasis>剪辑成片</emphasis>，按 <reference href="references/editing.md">剪辑成片</reference> 执行：按分镜顺序拼接各段 → 局部处理严重问题或用户指定的修订 → 按 <reference href="references/audio.md">音效、配乐与后期</reference> 贴入约定的目标音轨 → 按开工选项统一加字幕。然后由 Codex 按 <reference href="references/h3-and-review.md#粗剪自审与返修复核">粗剪自审与返修复核</reference> 顺看完整声画，核对接点、关键对白和动作音同步、配乐来源，最后核对时长、画幅和编码。</step>
       <step><emphasis>交付</emphasis>。没有严重穿帮时，完成剪辑后即按 <code>项目要点.md</code> 中确认的方式交付整片。随片简报已发现的问题和时码，用户看完后决定是否修小瑕疵。本地交付时提供正式成片路径。其他交付方式按项目约定核对接收方和回执。</step>
       <delivery_conditions>

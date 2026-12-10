@@ -1,27 +1,4 @@
-"""RunningHub 批量生产：一条命令把一批已审片段跑完。
-
-    python -X utf8 rh.py check   批次.json            检查批次和任务文件（不开浏览器）
-    python -X utf8 rh.py start   批次.json            后台开跑，立即返回
-    python -X utf8 rh.py wait    批次.json            等新成片（默认最多 8 分钟），列出新完成的片段
-    python -X utf8 rh.py status  批次.json            片段进度表和浏览器窗口表
-    python -X utf8 rh.py stop    批次.json [--now]    不再派新片段；已提交的取完片再停
-    python -X utf8 rh.py retry   批次.json 03_V1      允许重跑“失败且没有成片”的片段
-    python -X utf8 rh.py resolve 批次.json 03_V1 (--task-id 号 | --not-accepted)   处理“回执不明”
-    python -X utf8 rh.py doctor  批次.json [--account 别名] [--fill 03_V1] [--keep]   逐步自检（校准用）
-    python -X utf8 rh.py close   [--account 别名] [--force]   关闭没有在用的浏览器窗口
-    python -X utf8 rh.py run     批次.json            前台运行（start 在后台调用它）
-
-调度规则写死在代码里，不靠模型记：
-- 一个账号 = 一个独立的可见浏览器窗口 = 同一时间只跑一个任务。
-- 新窗口一个一个准备（启动、登录、加载编辑页），跨所有 Codex 窗口全局排队；
-  准备好的窗口立即开跑，互不等待。
-- 每个窗口提交后自己盯 #144、下载、取消、验片，然后领下一段；没有谁守着单个任务。
-- 先用已经开着的窗口，其次用登录过、导入过工作流的账号，最后按账号表顺序用新账号。
-- 账号被另一个批次占用就跳过，两个 Codex 窗口不会登录同一个号。
-- 窗口没活了立即关掉；还有任务没取回或回执不明的窗口保留，并在汇总里写明原因。
-- 遇到人机验证或平台明确判定账号不可用时，删除该账号，把未受理的片段转给其他账号。
-- 登录校验未通过的账号从账号表移除。
-"""
+"""通过一个已登录的 Chrome 档案后台提交、取回并检查 RunningHub 批次。"""
 
 from __future__ import annotations
 
@@ -34,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -61,9 +39,6 @@ DEFAULTS = dict(
     template=None,
     output_node=None,
     tier="Plus",
-    account_order="from_end",
-    max_windows=5,
-    credentials=None,
     log="生产/生成记录.jsonl",
     megapixels=None,
     aspect=None,
@@ -189,8 +164,9 @@ def tier_megapixels(seconds: float, tiers) -> float:
 def load_batch(path) -> SimpleNamespace:
     path = Path(path).resolve()
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    # Earlier batches can still carry this setting; human checks no longer wait.
-    raw.pop("human_wait_minutes", None)
+    # 旧批次仍可读取，公开版使用手动登录的独立档案。
+    for legacy in ("account_order", "max_windows", "credentials", "human_wait_minutes"):
+        raw.pop(legacy, None)
     unknown = sorted(set(raw) - set(DEFAULTS) - {"name", "jobs"})
     if unknown:
         raise ValueError("批次文件里有不认识的字段：" + "、".join(unknown))
@@ -212,10 +188,6 @@ def load_batch(path) -> SimpleNamespace:
         cfg.template = absolute(base, cfg.template) if cfg.template else TOOL_CONFIG.parent / "workflows/v2.json"
     if cfg.output_node is None:
         cfg.output_node = int(entry.get("output_node", 144))
-    if cfg.credentials:
-        cfg.credentials = absolute(base, cfg.credentials)
-    else:
-        cfg.credentials = absolute(TOOL_CONFIG.parent, tools.get("credentials") or "accounts.local.txt")
     cfg.tiers = tools.get("megapixels_tiers") or DEFAULT_TIERS
     cfg.log = absolute(base, cfg.log)
     cfg.run_dir = cfg.log.parent
@@ -381,8 +353,6 @@ def check_batch(cfg):
         errors.append("output_node 只能是 144 或 161")
     if cfg.tier not in ("Plus", "Standard"):
         errors.append("tier 只能是 Plus 或 Standard")
-    if cfg.account_order not in ("from_end", "from_start"):
-        errors.append("account_order 只能是 from_end（从后往前）或 from_start（从前往后）")
     if not cfg.template.is_file():
         errors.append(f"工作流模板不存在：{cfg.template}")
     else:
@@ -401,10 +371,6 @@ def check_batch(cfg):
                 slots = len(layout["slots"])
             except RuntimeError as exc:
                 errors.append(str(exc))
-    if not cfg.credentials.is_file():
-        errors.append(f"账号表不存在：{cfg.credentials}")
-    elif not infra.load_credentials(cfg.credentials, cfg.account_order):
-        errors.append("账号表里没认出任何账号（每行需要邮箱或手机号，加密码）")
     if not cfg.job_files:
         errors.append("批次里没有任务文件（jobs）")
 
@@ -449,20 +415,17 @@ def print_problems(errors, warnings) -> None:
 
 @dataclass
 class Session:
-    cred: infra.Credential
     record: infra.AccountRecord
     browser: object = None
     context: object = None
     page: object = None
     ready: bool = False
-    idle: bool = False
     keep_open: bool = False
     keep_reason: str = ""
-    remove_profile: bool = False
 
     @property
     def alias(self) -> str:
-        return self.cred.alias
+        return self.record.alias
 
 
 def same_workflow(url: str, workflow_id: str) -> bool:
@@ -479,7 +442,41 @@ async def close_browser(browser, record: infra.AccountRecord) -> None:
         infra.kill_browser(record)
     record.pid = None
     record.busy = ""
+    record.busy_log = ""
     infra.save_record(record)
+
+
+async def connect_session(playwright, s: Session, chrome: str, site, workflow_id=None) -> None:
+    record = s.record
+    if infra.browser_alive(record):
+        s.browser = await playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{record.port}")
+    else:
+        port = record.port if record.port and infra.port_free(record.port) else infra.pick_port(s.alias)
+        record.pid = await asyncio.to_thread(infra.launch_browser, chrome, s.alias, port, site.HOME_URL)
+        record.port = port
+        infra.save_record(record)
+        s.browser = await playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+    s.context = s.browser.contexts[0]
+    pages = [p for p in s.context.pages if urlsplit(p.url).hostname in {"www.runninghub.ai", "runninghub.ai"}]
+    s.page = next((p for p in pages if workflow_id and same_workflow(p.url, workflow_id)), None)
+    if s.page is None:
+        s.page = pages[0] if pages else await s.context.new_page()
+
+
+async def verify_login(s: Session, site) -> None:
+    if await site.needs_human(s.page):
+        raise RuntimeError("RunningHub 需要人工验证。请在 rh login 打开的窗口完成后再续跑。")
+    state = await site.login_state(s.page)
+    if state == "unknown":
+        raise RuntimeError("RunningHub 登录状态读取失败。确认页面可访问后运行 rh login --check。")
+    if state != "in":
+        raise RuntimeError("请运行 rh login，在浏览器里登录 RunningHub。")
+    account_id = (await site.app_state(s.page)).get("accountId")
+    if s.record.account_id and s.record.account_id != account_id:
+        raise RuntimeError("当前登录的账号与该档案原有账号不同。请重新登录原账号后续跑。")
+    if account_id and not s.record.account_id:
+        s.record.account_id = account_id
+        infra.save_record(s.record)
 
 
 class Run:
@@ -493,37 +490,37 @@ class Run:
         self.jobs = {j.key: j for j in jobs}
         self.owner = f"{cfg.name}#{os.getpid()}"
         self.template = json.loads(cfg.template.read_text(encoding="utf-8-sig"))
-        self.layout = submit_existing_editor.configure(self.template)   # 按模板认出图槽、提示词、时长、分辨率节点
+        submit_existing_editor.configure(self.template)
         self.template_id = hashlib.sha256(cfg.template.read_bytes()).hexdigest()[:16]
         self.template_name = cfg.template.stem
         self.run_selector = rh_site.RUN_SELECTORS.get(cfg.tier)
         self.confirm_selector = rh_site.CONFIRM_SELECTORS.get(cfg.tier)
         self.chrome = infra.find_chrome(cfg.chrome)
-        self.creds = infra.load_credentials(cfg.credentials, cfg.account_order)
-        self.by_alias = {c.alias: c for c in self.creds}
         states = job_states(read_log(cfg.log))
-        for key, job in self.jobs.items():
-            if states.get(key, {}).get("mp"):
-                job.mp = float(states[key]["mp"])   # 之前自动降过分辨率的，沿用降后的值
-        wanted = [j for k, j in self.jobs.items() if not only or k in only]
-        self.pending = deque(j for j in wanted if states.get(j.key, {}).get("state", "pending") == "pending")
-        self.resume: dict[str, list[tuple[Job, str]]] = {}
+        for job in jobs:
+            if states.get(job.key, {}).get("mp"):
+                job.mp = float(states[job.key]["mp"])
+        wanted = [job for job in jobs if not only or job.key in only]
+        self.pending = deque(job for job in wanted if states.get(job.key, {}).get("state", "pending") == "pending")
+        self.resume: list[tuple[Job, str]] = []
+        self.left_open: list[tuple[str, str]] = []
+        self.fatal = ""
+        record = infra.load_record(infra.SESSION_ALIAS)
         for job in wanted:
             state = states.get(job.key, {})
-            # 2026-12-01: a saved #161 clip can still own the account after restarting the batch.
-            saved_with_slot = (cfg.output_node == 161 and self.pending and state.get("state") == "done"
-                               and state.get("account") and state.get("task_id")
-                               and infra.load_record(state["account"]).busy == f"{job.key} {state['task_id']}")
+            task_id = state.get("task_id")
+            account = state.get("account")
+            saved_with_slot = (cfg.output_node == 161 and state.get("state") == "done"
+                               and account == record.alias and task_id and record.busy_log == str(cfg.log)
+                               and record.busy == f"{job.key} {task_id}")
+            if state.get("state") in ("unclear", "submitting"):
+                self.fatal = f"{job.key} 的提交回执待核对，请用 rh resolve 处理。"
             if state.get("state") == "inflight" or saved_with_slot:
-                self.resume.setdefault(state.get("account"), []).append((job, state["task_id"]))
-        self.tried: set[str] = set()
-        self.deleted: list[tuple[str, str, bool]] = []
-        self.left_open: list[tuple[str, str]] = []
-        self.notes: list[str] = []
-        self.bringup_failures = 0
-        self.fatal = ""
+                if account == infra.SESSION_ALIAS:
+                    self.resume.append((job, str(task_id)))
+                else:
+                    self.fatal = f"{job.key} 由旧版账号档案提交，请用原来的脚本和账号续查。"
         self.pw = None
-        self.loading = None
 
     # ------------------------------------------------------------ 输出
 
@@ -537,105 +534,33 @@ class Run:
     def stopping(self) -> bool:
         return bool(self.fatal) or (not self.doctor and stop_file(self.cfg).exists())
 
-    def has_work(self, alias: str) -> bool:
-        return self.doctor or bool(self.pending) or bool(self.resume.get(alias))
-
-    # ------------------------------------------------------------ 账号
-
-    def claim(self, prefer: str | None = None) -> infra.Credential | None:
-        """占用一个账号：先用开着的窗口，再用登录过/导入过的，最后按账号表顺序用新号。"""
-        if prefer:
-            order = [self.by_alias[prefer]] if prefer in self.by_alias else []
-        else:
-            order = [c for c in self.creds if c.alias not in self.tried]
-        ranked = []
-        for index, cred in enumerate(order):
-            record = infra.load_record(cred.alias)
-            if record.status == "dead":
-                continue
-            if record.busy and cred.alias != prefer:
-                continue   # 这个号还有任务没取回或回执不明，提交会撞上名额，留给续查
-            if infra.browser_alive(record):
-                warmth = 0
-            elif record.editors.get(self.template_id):
-                warmth = 1
-            elif (infra.PROFILES / cred.alias).is_dir():
-                warmth = 2
-            else:
-                warmth = 3
-            ranked.append((warmth, index, cred))
-        for _, _, cred in sorted(ranked, key=lambda item: item[:2]):
-            if infra.claim(cred.alias, self.owner):
-                self.tried.add(cred.alias)
-                return cred
-        return None
-
-    async def kill_account(self, s: Session, reason: str) -> None:
-        """失效账号：从账号表删掉这一行，登记为失效，关窗口后删除它的浏览器档案。"""
-        removed = infra.delete_credential(self.cfg.credentials, s.cred)
-        s.record.status, s.record.reason = "dead", reason
-        infra.save_record(s.record)
-        self.deleted.append((s.alias, reason, removed))
-        append_log(self.cfg.log, "账号停用", account=s.alias, reason=reason, removed_from_list=removed)
-        s.keep_open, s.remove_profile = False, True
-        say(f"账号失效（{reason}），{'已从账号表删除' if removed else '账号表里没找到唯一对应的行，未删除'}", s.alias)
-
-    def bringup_failed(self, s: Session, reason: str) -> None:
-        self.bringup_failures += 1
-        self.notes.append(f"[{s.alias}] 窗口准备失败：{reason}")
-        if self.bringup_failures >= 3 and not self.doctor:
-            self.fatal = (f"连续 {self.bringup_failures} 个账号准备失败，最近一次：{reason}。"
-                          "多半是网页结构变了或平台故障，先运行 rh doctor 校准")
-
-    # ------------------------------------------------------------ 准备窗口
-
-    @contextlib.asynccontextmanager
-    async def loading_slot(self):
-        """同一时间只准备一个窗口。跨所有 Codex 窗口生效（本机文件锁）。"""
-        async with self.loading:
-            while not infra.try_lock(infra.LOADING_LOCK, self.owner, infra.LOADING_MAX_AGE):
-                await asyncio.sleep(1)
-
-            async def heartbeat():
-                while True:
-                    await asyncio.sleep(60)
-                    with contextlib.suppress(OSError):
-                        os.utime(infra.LOADING_LOCK)
-
-            beat = asyncio.create_task(heartbeat())
-            try:
-                yield
-            finally:
-                beat.cancel()
-                infra.unlock(infra.LOADING_LOCK)
-
-    async def attach_or_launch(self, s: Session) -> None:
-        record = s.record
-        if infra.browser_alive(record):
-            with contextlib.suppress(Exception):
-                s.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{record.port}")
-                self.trace(s.alias, "浏览器", True, f"接上已开的窗口（端口 {record.port}）")
-        if s.browser is None:
-            port = record.port if record.port and infra.port_free(record.port) else infra.pick_port(s.alias)
-            record.pid = await asyncio.to_thread(infra.launch_browser, self.chrome, s.alias, port,
-                                                 self.site.HOME_URL)
-            record.port = port
-            infra.save_record(record)
-            s.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-            self.trace(s.alias, "浏览器", True, f"新开窗口（端口 {port}）")
-        s.context = s.browser.contexts[0] if s.browser.contexts else await s.browser.new_context()
-        pages = [p for p in s.context.pages if not p.url.startswith("devtools://")]
-        workflow_id = record.editors.get(self.template_id)
-        chosen = next((p for p in pages if workflow_id and same_workflow(p.url, workflow_id)), None)
-        chosen = chosen or next((p for p in pages if "runninghub" in p.url), None) or (pages[0] if pages else None)
-        if chosen is None:
-            chosen = await s.context.new_page()
-        for page in pages:
-            if page is not chosen:
-                with contextlib.suppress(Exception):
-                    await page.close()   # 一个账号只留一个标签页
-        s.page = chosen
-        await self.label(s)
+    def claim_session(self) -> Session | None:
+        alias = infra.SESSION_ALIAS
+        if not infra.claim(alias, self.owner):
+            self.fatal = "本地 RunningHub 档案正在被其他任务使用。"
+            return None
+        record = infra.load_record(alias)
+        if record.busy_log and record.busy_log != str(self.cfg.log):
+            self.fatal = f"浏览器还有待处理的任务 {record.busy}，请先续查批次日志 {record.busy_log}。"
+            infra.release(alias)
+            return None
+        if record.busy.endswith(" 回执不明"):
+            key = record.busy.removesuffix(" 回执不明")
+            resolved = next((row for row in reversed(read_log(self.cfg.log))
+                             if row.get("account") == alias
+                             and job_key(row.get("part"), row.get("version")) == key
+                             and row.get("status") in ("确认未受理", "平台已受理", "提交回执未确认",
+                                                       "提交返回但无已确认任务号", "待确认提交")), None)
+            if resolved and resolved["status"] in ("确认未受理", "平台已受理"):
+                record.busy = f"{key} {resolved['task_id']}" if resolved.get("task_id") else ""
+                if not record.busy:
+                    record.busy_log = ""
+                infra.save_record(record)
+        if record.busy and record.busy not in {f"{job.key} {task}" for job, task in self.resume}:
+            self.fatal = f"浏览器还有待处理的任务 {record.busy}，请先续查原批次。"
+            infra.release(alias)
+            return None
+        return Session(record)
 
     async def label(self, s: Session, job: "Job | None" = None) -> None:
         """窗口标题：在跑某段时显示 [剧集简称 段号 · 别名]，否则只显示 [别名]。"""
@@ -651,7 +576,7 @@ class Run:
             elif not same_workflow(s.page.url, workflow_id):
                 await site.open_editor(s.page, workflow_id)
             frame = await E.ready_frame(s.page, self.cfg.output_node)
-            if self.resume.get(s.alias):
+            if self.resume and not self.doctor:
                 # 续查只需要画布和输出节点就绪；提交过的页面控件值和模板不同是正常的。
                 # 之后若要在这页提交新段，run_job 填写前还会再核对模板。
                 self.trace(s.alias, f"编辑页（{how}）", True, f"工作流 {workflow_id} 画布就绪（续查，不核对模板）")
@@ -696,63 +621,21 @@ class Run:
             return True
         return False
 
-    async def bring_up(self, cred: infra.Credential) -> Session:
-        s = Session(cred, infra.load_record(cred.alias))
-        site = self.site
+    async def bring_up(self, s: Session) -> None:
         try:
-            async with self.loading_slot():
-                if not self.has_work(cred.alias):
-                    s.idle = True
-                    return s
-                await self.attach_or_launch(s)
-                if await site.needs_human(s.page):
-                    await self.kill_account(s, "窗口出现人机验证")
-                    return s
-                state = await site.login_state(s.page)
-                self.trace(s.alias, "登录状态", state != "unknown",
-                           {"in": "已登录", "out": "未登录", "unknown": "打不开工作区"}[state],
-                           "rh_site.login_state（首页登录弹窗的识别）")
-                result, message = ("ok", "") if state == "in" else await site.login(
-                    s.page, cred.username, cred.password)
-                if state != "in":
-                    self.trace(s.alias, "登录", result == "ok", message or result,
-                               "rh_site.login（输入框、登录按钮、是否要勾协议）")
-            if result == "human":
-                await self.kill_account(s, f"需要人机验证：{message}")
-                return s
-            if result == "rejected":
-                await self.kill_account(s, f"登录被拒：{message}")
-                return s
-            if result != "ok":
-                self.bringup_failed(s, f"登录失败：{message or result}")
-                return s
-            same = await site.identity_matches(s.page, cred.username)
-            self.trace(s.alias, "账号核对", same,
-                       {True: "窗口里登录的就是这个账号", None: "无法判断（未校准，跳过）",
-                        False: "窗口里登录的不是这个账号"}[same], "rh_site.identity_matches")
-            if same is False:
-                self.bringup_failed(s, "窗口里登录的不是这个账号")
-                return s
-            claimed, detail = await site.claim_daily(s.page)
-            self.trace(s.alias, "每日积分", None if claimed == "unknown" else claimed != "unavailable",
-                       {"claimed": "已领取", "already": "今天已领过", "unavailable": "页面上没有每日积分功能",
-                        "unknown": "已调用，结果待确认"}[claimed] + f"（{detail}）",
-                       "rh_site.claim_daily（看说明里的 result / failure 原文）")
-            async with self.loading_slot():
-                if not self.has_work(cred.alias):
-                    s.idle = True
-                    return s
-                if not await self.open_ready_editor(s):
-                    self.bringup_failed(s, "编辑页加载失败（已试：已记录的、刷新、同名、重新导入）")
-                    return s
-                await site.ensure_task_panel(s.page)
+            workflow_id = s.record.editors.get(self.template_id)
+            await connect_session(self.pw, s, self.chrome, self.site, workflow_id)
+            await verify_login(s, self.site)
+            self.trace(s.alias, "登录状态", True, "已登录")
+            if not await self.open_ready_editor(s):
+                raise RuntimeError("编辑页加载失败。可用 rh doctor 批次.json 定位卡住的步骤。")
+            await self.site.ensure_task_panel(s.page)
             s.ready = True
-            self.bringup_failures = 0
             say("窗口就绪", s.alias)
-        except Exception as exc:   # noqa: BLE001  单个窗口的意外不拖垮整批
-            self.trace(s.alias, "准备窗口", False, first_line(exc))
-            self.bringup_failed(s, first_line(exc))
-        return s
+        except Exception as exc:  # noqa: BLE001
+            self.fatal = first_line(exc)
+            s.keep_open, s.keep_reason = True, self.fatal
+            self.trace(s.alias, "准备窗口", False, self.fatal)
 
     # ------------------------------------------------------------ 跑片段
 
@@ -771,7 +654,7 @@ class Run:
             await asyncio.sleep(2)
 
     async def run_job(self, s: Session, job: Job) -> str:
-        """返回 free（可接下一段）/ busy / unclear / dead / paused / retry_page。"""
+        """返回 free（可接下一段）/ busy / unclear / paused / retry_page。"""
         E, cfg = self.E, self.cfg
         say(f"领到 {job.key}", s.alias)
         await self.label(s, job)
@@ -816,14 +699,19 @@ class Run:
                 append_log(cfg.log, "平台拒绝", **details, reason=exc.message)
                 return "free"
             self.pending.appendleft(job)
-            # 2026-12-08：明确的账号限制直接删号，未受理的片段已回到队首。
-            reason = {"credits": "积分不足", "human": "需要人机验证", "auth": "登录校验未通过"}[kind]
-            await self.kill_account(s, f"提交 {job.key} 时{reason}：{exc.message}")
-            return "dead"
+            reason = {
+                "credits": "RunningHub 积分不足。待提交片段已保留，补充额度后用原批次续跑。",
+                "human": "RunningHub 需要人工验证。处理浏览器提示后用原批次续跑。",
+                "auth": "RunningHub 登录失效或账号受限。用 rh login 检查原账号后续跑。",
+            }[kind]
+            self.fatal = reason
+            s.keep_open, s.keep_reason = True, reason
+            return "paused"
         except E.SubmitUnconfirmed:
             s.keep_open = True
             s.keep_reason = f"{job.key} 已点运行但没拿到任务号。在这个窗口的任务历史里核对，再用 rh resolve 处理"
             s.record.busy = f"{job.key} 回执不明"
+            s.record.busy_log = str(cfg.log)
             infra.save_record(s.record)
             return "unclear"
         return await self.retrieve(s, job, task_id)
@@ -832,6 +720,7 @@ class Run:
         cfg = self.cfg
         say(f"{job.key} 已受理（任务 {task_id}），本窗口开始盯 #{cfg.output_node}", s.alias)
         s.record.busy = f"{job.key} {task_id}"
+        s.record.busy_log = str(cfg.log)
         infra.save_record(s.record)
         args = SimpleNamespace(
             log=cfg.log, editor_url=s.page.url, account=s.alias, task_id=str(task_id),
@@ -848,6 +737,7 @@ class Run:
             state = dict(state, state="pending")
         if released or (state.get("state") in ("done", "failed", "pending") and await self.run_button_ready(s, 30)):
             s.record.busy = ""
+            s.record.busy_log = ""
             infra.save_record(s.record)
             say(f"{job.key} {STATE_CN.get(state.get('state'), '')}，窗口空出来了", s.alias)
             return "free"
@@ -878,102 +768,58 @@ class Run:
 
     # ------------------------------------------------------------ 窗口生命周期
 
-    async def finish(self, cred: infra.Credential, s: Session | None) -> None:
+    async def finish(self, s: Session) -> None:
         try:
-            if s and s.browser:
-                if s.keep_open:
-                    self.left_open.append((cred.alias, s.keep_reason or "待人工核对"))
-                    say(f"窗口保留：{s.keep_reason}", cred.alias)
-                elif self.cfg.keep_windows and not s.remove_profile:
-                    say("窗口保留（批次设置了 keep_windows）", cred.alias)
+            if s.browser:
+                if s.keep_open or s.record.busy:
+                    reason = s.keep_reason or f"待取回任务 {s.record.busy}"
+                    self.left_open.append((s.alias, reason))
+                    say(f"窗口保留：{reason}", s.alias)
+                elif self.cfg.keep_windows:
+                    say("窗口保留（批次设置了 keep_windows）", s.alias)
                 else:
                     await close_browser(s.browser, s.record)
-                    say("窗口已关闭", cred.alias)
-            if s and s.remove_profile:
-                infra.remove_profile(cred.alias)
-        except Exception as exc:   # noqa: BLE001
-            say(f"关闭窗口时出错：{first_line(exc)}", cred.alias)
+                    say("窗口已关闭", s.alias)
         finally:
-            infra.release(cred.alias)
+            infra.release(s.alias)
 
-    async def work(self, s: Session) -> bool:
-        """正常跑空时返回 True，允许该账号接手稍后放回队列的片段。"""
-        for job, task_id in self.resume.pop(s.alias, []):
+    async def work(self, s: Session) -> None:
+        for job, task_id in self.resume:
             await self.label(s, job)
             if await self.retrieve(s, job, task_id) != "free":
-                return False
+                return
+        self.resume.clear()
         while self.pending and not self.stopping():
             job = self.pending.popleft()
             outcome = await self.run_job(s, job)
             if outcome == "free":
-                if s.record.busy:
-                    s.record.busy = ""
-                    infra.save_record(s.record)
                 continue
             if outcome == "retry_page":
-                if await self.editor_ready(s, s.record.editors.get(self.template_id, ""), "填写出错后刷新",
-                                           reload=True):
+                if await self.editor_ready(s, s.record.editors.get(self.template_id, ""),
+                                           "填写出错后刷新", reload=True):
                     continue
-            return False
-        await self.label(s)   # 这个窗口暂时没有在跑的段，标题回到只显示账号
-        return True
-
-    async def lane(self, prefer: str | None = None) -> None:
-        while not self.stopping():
-            if not prefer and not self.pending:
-                return
-            cred = self.claim(prefer)
-            if cred is None:
-                if prefer:
-                    self.notes.append(f"[{prefer}] 有未取回的任务，但这个账号被别的批次占用或已不在账号表，暂未续查")
-                    prefer = None   # 续查不了，这个窗口名额改去做待提交的段，不能空着退出
-                    continue
-                return
-            prefer = None
-            session = None
-            reusable = False
-            try:
-                session = await self.bring_up(cred)
-                reusable = await self.work(session) if session.ready else session.idle
-            except Exception as exc:   # noqa: BLE001
-                say(f"窗口出错：{first_line(exc)}", cred.alias)
-                if session:
-                    session.keep_open, session.keep_reason = True, f"意外错误：{first_line(exc)}"
-            finally:
-                await self.finish(cred, session)
-            # 2026-12-06：另一个窗口可能晚些才把积分不足的片段放回队列。
-            if reusable:
-                self.tried.discard(cred.alias)
-
-    async def close_idle_windows(self) -> None:
-        """收尾：关掉登记过、但没有任何批次在用、也没有未取回任务的窗口。"""
-        for record in infra.all_records():
-            if not infra.browser_alive(record) or record.busy or infra.claim_owner(record.alias):
-                continue
-            if any(alias == record.alias for alias, _ in self.left_open):
-                continue
-            with contextlib.suppress(Exception):
-                browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{record.port}")
-                await close_browser(browser, record)
-                say("关闭了闲置窗口", record.alias)
+                self.fatal = "重新加载编辑页失败，请用 rh doctor 检查当前批次。"
+            return
 
     async def main(self) -> None:
         from playwright.async_api import async_playwright
-        self.loading = asyncio.Lock()
-        total = len(self.pending) + sum(len(v) for v in self.resume.values())
-        say(f"批次 {self.cfg.name}：待提交 {len(self.pending)} 段，待续查 {total - len(self.pending)} 段，"
-            f"最多 {self.cfg.max_windows} 个窗口，档位 {self.cfg.tier}")
-        if not self.run_selector and self.pending:
-            self.fatal = f"rh_site.RUN_SELECTORS['{self.cfg.tier}'] 还没校准，先运行 rh doctor"
+        if self.fatal:
             say(self.fatal)
+            return
+        if not self.resume and not self.pending:
             return
         async with async_playwright() as playwright:
             self.pw = playwright
-            lanes = [self.lane(prefer=alias) for alias in list(self.resume)]
-            free = min(self.cfg.max_windows - len(lanes), len(self.pending))
-            lanes += [self.lane() for _ in range(max(0, free))]
-            await asyncio.gather(*lanes)
-            await self.close_idle_windows()
+            s = self.claim_session()
+            if s is None:
+                say(self.fatal)
+                return
+            try:
+                await self.bring_up(s)
+                if s.ready:
+                    await self.work(s)
+            finally:
+                await self.finish(s)
 
     # ------------------------------------------------------------ 汇总
 
@@ -992,14 +838,8 @@ class Run:
             lines.append(f"| {key} | {label} | {state.get('account') or ''} | "
                          f"{state.get('task_id') or ''} | {output} | {state.get('note', '')} |")
         lines += ["", "合计：" + "，".join(f"{label} {count}" for label, count in counts.items())]
-        if self.deleted:
-            lines += ["", "## 已删除的失效账号", *[
-                f"- {alias}：{reason}{'' if removed else '（账号表里没找到唯一对应的行，未删除，请手动处理）'}"
-                for alias, reason, removed in self.deleted]]
         if self.left_open:
             lines += ["", "## 保留开着的窗口", *[f"- [{a}]：{r}" for a, r in self.left_open]]
-        if self.notes:
-            lines += ["", "## 其他情况", *[f"- {n}" for n in self.notes]]
         text = "\n".join(lines) + "\n"
         summary_file(self.cfg).parent.mkdir(parents=True, exist_ok=True)
         summary_file(self.cfg).write_text(text, encoding="utf-8")
@@ -1014,8 +854,7 @@ def cmd_check(cfg) -> int:
     if errors:
         print(f"检查未通过：{len(errors)} 个错误。改好后再运行 check。")
         return 1
-    print(f"检查通过：{len(jobs)} 个片段，模板 {cfg.template.name}，档位 {cfg.tier}，"
-          f"账号顺序 {'从后往前' if cfg.account_order == 'from_end' else '从前往后'}，最多 {cfg.max_windows} 个窗口。")
+    print(f"检查通过：{len(jobs)} 个片段，模板 {cfg.template.name}，档位 {cfg.tier}。")
     print(f"工作流：{cfg.workflow or '（批次直接指定模板）'}，输出节点 #{cfg.output_node}")
     for job in jobs:
         print(f"  {job.key}：{job.seconds:g} 秒，{job.mp:g} MP，{len(job.images)} 张图")
@@ -1058,12 +897,16 @@ def cmd_start(cfg, only) -> int:
     with out.open("a", encoding="utf-8") as stream:
         stream.write(f"\n===== {infra.now()} start =====\n")
         stream.flush()
-        infra.spawn_detached(args, stdout=stream)
+        process = infra.spawn_detached(args, stdout=stream)
     for _ in range(30):
         time.sleep(.5)
         if run_owner(cfg):
             print(f"已在后台开跑。运行输出：{out}\n下一步：rh wait {cfg.path.name}（有新成片就返回）")
             return 0
+        code = process.poll()
+        if code is not None:
+            print(f"后台已结束。运行输出：{out}")
+            return code
     print(f"后台进程没有起来，查看运行输出：{out}")
     return 1
 
@@ -1132,7 +975,8 @@ def cmd_status(cfg) -> int:
         state = states.get(job.key, dict(state="pending", note=""))
         print(f"| {job.key} | {state_label(state, running)} | {state.get('account') or ''} | "
               f"{state.get('task_id') or ''} | {state.get('note', '')} |")
-    windows = [r for r in infra.all_records() if infra.browser_alive(r)]
+    record = infra.load_record(infra.SESSION_ALIAS)
+    windows = [record] if infra.browser_alive(record) else []
     print(f"\n开着的 RunningHub 窗口：{len(windows)} 个")
     for record in windows:
         owner = infra.claim_owner(record.alias)
@@ -1187,8 +1031,8 @@ def cmd_retry(cfg, keys: list[str]) -> int:
 def cmd_resolve(cfg, key: str, task_id: str | None, not_accepted: bool) -> int:
     rows = read_log(cfg.log)
     state = job_states(rows).get(key, {})
-    if state.get("state") == "submitting" and run_owner(cfg):
-        print(f"{key} 正在提交、后台还在等任务号，先用 rh wait 等结果")
+    if run_owner(cfg):
+        print(f"{key} 的批次还在运行，请先等当前一轮结束")
         return 1
     if state.get("state") not in ("unclear", "submitting"):
         print(f"{key} 不是“回执不明”状态（当前：{STATE_CN.get(state.get('state', 'pending'))}）")
@@ -1212,7 +1056,7 @@ async def close_windows(account: str | None, force: bool) -> int:
     closed = 0
     async with async_playwright() as playwright:
         for record in infra.all_records():
-            if account and record.alias != account:
+            if record.alias != infra.SESSION_ALIAS or (account and record.alias != account):
                 continue
             if not infra.browser_alive(record):
                 continue
@@ -1231,32 +1075,63 @@ async def close_windows(account: str | None, force: bool) -> int:
     return 0
 
 
-async def doctor(cfg, account: str | None, fill_key: str | None, keep: bool) -> int:
-    """逐步自检，给校准用。哪一步打 ✘，就按提示只改 rh_site.py 对应的那一处。"""
+async def login_window(check: bool) -> int:
+    from playwright.async_api import async_playwright
+    import rh_site
+    chrome = infra.find_chrome()
+    alias = infra.SESSION_ALIAS
+    if not infra.claim(alias, f"login#{os.getpid()}"):
+        raise RuntimeError("本地 RunningHub 档案正在被其他任务使用。")
+    try:
+        s = Session(infra.load_record(alias))
+        async with async_playwright() as playwright:
+            await connect_session(playwright, s, chrome, rh_site)
+            if check:
+                await verify_login(s, rh_site)
+                print("RunningHub 登录检查通过。")
+            else:
+                if s.page.url.rstrip("/") != rh_site.HOME_URL:
+                    s.page = await s.context.new_page() if s.record.busy else s.page
+                    await s.page.goto(rh_site.HOME_URL, wait_until="domcontentloaded")
+                await s.page.bring_to_front()
+                print("请在打开的 RunningHub 窗口完成登录，再运行 rh login --check。")
+    finally:
+        infra.release(alias)
+    return 0
+
+
+def doctor_environment(chrome=None) -> int:
+    import playwright.async_api  # noqa: F401
+    print(f"✔ Python {sys.version.split()[0]} 和 Playwright")
+    print(f"✔ Chrome：{infra.find_chrome(chrome)}")
+    missing = False
+    for name in ("ffmpeg", "ffprobe"):
+        exe = shutil.which(name)
+        print(f"✔ {name}：{exe}" if exe else f"✘ PATH 上找不到 {name}")
+        missing |= not bool(exe)
+    return int(missing)
+
+
+async def doctor(cfg, fill_key: str | None, keep: bool) -> int:
+    """验证批次、登录、模板画布与可选试填。"""
     from playwright.async_api import async_playwright
     jobs, errors, warnings = check_batch(cfg)
     print_problems(errors, warnings)
-    say(f"{'✔' if not errors else '✘'} 批次与任务文件：{len(jobs)} 个片段，{len(errors)} 个错误")
-    creds = infra.load_credentials(cfg.credentials, cfg.account_order) if cfg.credentials.is_file() else []
-    say(f"{'✔' if creds else '✘'} 账号表：认出 {len(creds)} 个账号"
-        + ("" if creds else "\n    → 需要校准：rh_infra.parse_line（账号表每行的格式）"))
-    try:
-        run = Run(cfg, jobs, doctor=True)
-    except FileNotFoundError as exc:
-        say(f"✘ {exc}")
+    if errors:
         return 1
-    say(f"✔ Chrome：{run.chrome}")
-    cred = run.claim(prefer=account)
-    if not cred:
-        say("✘ 没有可用账号（都被其他批次占用、已失效，或别名不对）")
+    run = Run(cfg, jobs, doctor=True)
+    if run.fatal:
+        say(run.fatal)
         return 1
-    say(f"✔ 占用账号 {cred.alias}（账号表第 {cred.line_no} 行）")
     ok = False
     async with async_playwright() as playwright:
-        run.pw, run.loading = playwright, asyncio.Lock()
-        s = None
+        run.pw = playwright
+        s = run.claim_session()
+        if s is None:
+            say(run.fatal)
+            return 1
         try:
-            s = await run.bring_up(cred)
+            await run.bring_up(s)
             ok = s.ready
             if ok:
                 selector = run.run_selector
@@ -1285,14 +1160,13 @@ async def doctor(cfg, account: str | None, fill_key: str | None, keep: bool) -> 
                         actual = await run.E.fill(s.page, frame, job.payload(), current)
                         run.trace(s.alias, f"试填 {fill_key}（不提交）", True, f"读回 {actual}")
         except Exception as exc:   # noqa: BLE001
-            say(f"✘ 自检中断：{first_line(exc)}", cred.alias)
+            say(f"✘ 自检中断：{first_line(exc)}", s.alias)
             ok = False
         finally:
-            if s:
-                s.keep_open = keep or not ok
-                s.keep_reason = "自检未通过，窗口留给你查看" if not ok else "自检要求保留"
-            await run.finish(cred, s)
-    say("自检全部通过" if ok else "自检未通过：按上面 ✘ 处的提示只改 rh_site.py 对应的地方，再运行 doctor")
+            s.keep_open = keep or not ok
+            s.keep_reason = s.keep_reason or ("自检要求保留" if ok else "自检未通过，窗口留给你查看")
+            await run.finish(s)
+    say("自检全部通过" if ok else "自检未通过，请按上方结果处理。")
     return 0 if ok else 1
 
 
@@ -1301,7 +1175,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "start", "run", "wait", "status", "stop", "retry", "resolve", "doctor"):
         command = sub.add_parser(name)
-        command.add_argument("batch", type=Path)
+        command.add_argument("batch", type=Path, nargs="?" if name == "doctor" else None)
         if name in ("start", "run"):
             command.add_argument("--only", help="只跑这些片段，逗号分隔，例如 01_V1,02_V1")
         if name == "wait":
@@ -1316,9 +1190,10 @@ def main() -> int:
             group.add_argument("--task-id")
             group.add_argument("--not-accepted", action="store_true")
         if name == "doctor":
-            command.add_argument("--account")
             command.add_argument("--fill", help="就绪后试填这个片段（不提交）")
             command.add_argument("--keep", action="store_true", help="自检通过也保留窗口")
+    login = sub.add_parser("login")
+    login.add_argument("--check", action="store_true", help="验证已保存在本地档案中的登录")
     close = sub.add_parser("close")
     close.add_argument("--account")
     close.add_argument("--force", action="store_true")
@@ -1327,6 +1202,10 @@ def main() -> int:
     try:
         if args.command == "close":
             return asyncio.run(close_windows(args.account, args.force))
+        if args.command == "login":
+            return asyncio.run(login_window(args.check))
+        if args.command == "doctor" and args.batch is None:
+            return doctor_environment()
         cfg = load_batch(args.batch)
         only = {k.strip() for k in (getattr(args, "only", None) or "").split(",") if k.strip()} or None
         if args.command == "check":
@@ -1346,7 +1225,7 @@ def main() -> int:
         if args.command == "resolve":
             return cmd_resolve(cfg, args.key, args.task_id, args.not_accepted)
         if args.command == "doctor":
-            return asyncio.run(doctor(cfg, args.account, args.fill, args.keep))
+            return doctor_environment(cfg.chrome) or asyncio.run(doctor(cfg, args.fill, args.keep))
     except ImportError as exc:
         print(f"出错：{first_line(exc)}。需要先安装：python -m pip install playwright", file=sys.stderr)
         return 1

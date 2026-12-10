@@ -1,16 +1,10 @@
-"""账号表、账号登记表、跨窗口锁，以及每个账号专属浏览器的启动、接管和关闭。
-
-这里与 RunningHub 页面结构无关。登录状态、浏览器档案和登记表都放在用户私有目录
-（默认 %LOCALAPPDATA%\\RH-Orchestrator），不进项目和交付物，日志里只出现账号别名。
-"""
+"""浏览器档案、任务登记与跨进程锁。登录状态保存在当前用户的独立 Chrome 档案。"""
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -23,11 +17,11 @@ from pathlib import Path
 
 
 HOME = Path(os.environ.get("RH_HOME")
-            or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "RH-Orchestrator")
+            or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "OvernightRemake")
 PROFILES = HOME / "profiles"
 ACCOUNTS = HOME / "accounts"
 LOCKS = HOME / "locks"
-BACKUP = HOME / "backup"
+SESSION_ALIAS = "local"
 PORTS = range(9300, 9500)
 WINDOWS = sys.platform == "win32"
 
@@ -37,7 +31,7 @@ def now() -> str:
 
 
 def ensure_dirs() -> None:
-    for path in (PROFILES, ACCOUNTS, LOCKS, BACKUP):
+    for path in (PROFILES, ACCOUNTS, LOCKS):
         path.mkdir(parents=True, exist_ok=True)
 
 
@@ -69,161 +63,15 @@ def pid_alive(pid) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- 账号表
-
-# 域名每段不以连字符结尾，避免把 “gmail.com----密码” 里的 ---- 吞进域名。
-EMAIL = re.compile(r"[\w.+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}")
-PHONE = re.compile(r"(?<![\d.])\+?\d{11,15}(?![\d.])")
-# 英文标签必须带冒号或等号，避免把以 Pwd 开头的密码本身当成标签。
-PASSWORD_LABEL = re.compile(r"(?:(?:密码|密碼)\s*[:：=]?|(?:password|pwd)\s*[:：=])\s*(\S+)", re.I)
-SEPARATOR = re.compile(r"\s*(-{2,}|—{1,}|\t+|\||，|,|；|;|：|:|\s+)\s*")
-
-
-@dataclass
-class Credential:
-    alias: str
-    username: str
-    password: str
-    line_no: int
-    raw: str
-
-    def __repr__(self) -> str:  # 防止密码被意外打印
-        return f"Credential({self.alias}, line {self.line_no})"
-
-
-def make_alias(username: str) -> str:
-    """由账号本身生成的稳定别名，账号表增删行、换顺序都不会变。"""
-    head = re.sub(r"[^A-Za-z0-9]", "", username.split("@")[0])[:4] or "acc"
-    return f"{head}-{hashlib.sha1(username.lower().encode()).hexdigest()[:4]}"
-
-
-def read_text(path: Path) -> tuple[str, str]:
-    data = path.read_bytes()
-    if data.startswith(b"\xef\xbb\xbf"):
-        return data.decode("utf-8-sig"), "utf-8-sig"
-    try:
-        return data.decode("utf-8"), "utf-8"
-    except UnicodeDecodeError:
-        return data.decode("gb18030"), "gb18030"
-
-
-def parse_line(line: str) -> tuple[str, str] | None:
-    """从一行里取出（账号, 密码）。账号须是邮箱或手机号；认不出的行（标题、备注、卡密）直接跳过。"""
-    text = line.strip()
-    if not text or text.startswith(("#", "//")):
-        return None
-    user = EMAIL.search(text) or PHONE.search(text)
-    if not user:
-        return None
-    labelled = PASSWORD_LABEL.search(text[user.end():])
-    if labelled:
-        return user.group(0), labelled.group(1)
-    after = text[user.end():]
-    sep = SEPARATOR.match(after)
-    if not sep:
-        return None
-    rest = after[sep.end():]
-    mark = sep.group(1)
-    if mark.strip() == "":
-        parts = rest.split()
-    elif mark.startswith("-"):
-        parts = re.split(r"-{2,}", rest)
-    elif mark.startswith("—"):
-        parts = re.split(r"—+", rest)
-    else:
-        parts = rest.split(mark.strip())
-    password = parts[0].strip() if parts else ""
-    return (user.group(0), password) if password else None
-
-
-USER_ONLY = re.compile(r"^\s*(?:(?:账号|帐号|邮箱|用户名|account|email)\s*[:：]?\s*)?(\S+)\s*$", re.I)
-
-
-def _user_only(line: str) -> str | None:
-    """整行只有一个邮箱或手机号（可带“账号：”前缀）时返回它，用于“账号一行、密码下一行”的格式。"""
-    match = USER_ONLY.match(line)
-    if not match:
-        return None
-    value = match.group(1)
-    return value if (EMAIL.fullmatch(value) or PHONE.fullmatch(value)) else None
-
-
-def _password_only(line: str) -> str | None:
-    text = line.strip()
-    if not text or EMAIL.search(text) or PHONE.search(text) or text.startswith(("#", "//")):
-        return None
-    labelled = PASSWORD_LABEL.match(text)
-    if labelled:
-        return labelled.group(1)
-    return text if len(text.split()) == 1 else None
-
-
-def load_credentials(path: Path, order: str = "from_end") -> list[Credential]:
-    """读账号表。order=from_end 从最后一个往前用，from_start 从第一个往后用。
-
-    支持一行“账号 分隔符 密码”，也支持“账号一行、密码紧跟下一行”。
-    """
-    text, _ = read_text(path)
-    lines = text.splitlines()
-    seen, result = set(), []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        parsed = parse_line(line)
-        raw = line
-        step = 1
-        if not parsed:
-            user = _user_only(line)
-            nxt = next((j for j in range(index + 1, len(lines)) if lines[j].strip()), None)
-            password = _password_only(lines[nxt]) if user and nxt is not None else None
-            if user and password:
-                parsed = (user, password)
-                raw = "\n".join(lines[index:nxt + 1])
-                step = nxt + 1 - index
-        if parsed and parsed[0].lower() not in seen:
-            seen.add(parsed[0].lower())
-            result.append(Credential(make_alias(parsed[0]), parsed[0], parsed[1], index + 1, raw))
-        index += step
-    if order == "from_end":
-        result.reverse()
-    elif order != "from_start":
-        raise ValueError("account_order 只能是 from_end 或 from_start")
-    return result
-
-
-def delete_credential(path: Path, credential: Credential) -> bool:
-    """从账号表删除这个失效账号的那一行。每天第一次删除前把原表备份到私有目录。"""
-    with file_lock(LOCKS / "_credentials.lock", timeout=30):
-        data = path.read_bytes()
-        text, encoding = read_text(path)
-        backup = BACKUP / f"{path.stem}.{datetime.now():%Y%m%d}.bak{path.suffix}"
-        if not backup.exists():
-            backup.write_bytes(data)
-        lines = text.splitlines(keepends=True)
-        block = credential.raw.split("\n")
-        size = len(block)
-        hits = [i for i in range(len(lines) - size + 1)
-                if [line.rstrip("\r\n") for line in lines[i:i + size]] == [b.rstrip("\r") for b in block]]
-        if len(hits) != 1:
-            return False
-        del lines[hits[0]:hits[0] + size]
-        tmp = path.with_name(path.name + ".rhtmp")
-        tmp.write_bytes("".join(lines).encode(encoding))
-        os.replace(tmp, path)
-        return True
-
-
-# ---------------------------------------------------------------- 登记表
-
 @dataclass
 class AccountRecord:
     alias: str
+    account_id: str | None = None
     port: int | None = None
     pid: int | None = None
     editors: dict = field(default_factory=dict)   # 模板指纹 -> 该账号里的工作流编号
-    status: str = "ok"                             # ok / dead
-    reason: str = ""
     busy: str = ""                                 # 还没取回的任务（片段 + 任务号），有它时不关窗口
+    busy_log: str = ""                             # 忙状态属于哪个批次的回执日志
     updated: str = ""
 
 
@@ -300,19 +148,6 @@ def unlock(path: Path) -> None:
             path.unlink()
 
 
-@contextlib.contextmanager
-def file_lock(path: Path, timeout: float = 30, max_age: float = 120):
-    deadline = time.monotonic() + timeout
-    while not try_lock(path, "file", max_age):
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"等待锁超时：{path.name}")
-        time.sleep(.2)
-    try:
-        yield
-    finally:
-        unlock(path)
-
-
 def claim(alias: str, owner: str) -> bool:
     """占用账号。另一个 Codex 窗口的批次已占用时返回 False，保证两个窗口不会登录同一个号。"""
     return try_lock(LOCKS / f"{alias}.lock", owner)
@@ -332,20 +167,14 @@ def claim_owner(alias: str) -> dict | None:
     return lock_owner(LOCKS / f"{alias}.lock")
 
 
-LOADING_LOCK = LOCKS / "_loading.lock"
-LOADING_MAX_AGE = 600
-
-
 # ---------------------------------------------------------------- 浏览器
 
 CHROME_FLAGS = [
     "--no-first-run",
     "--no-default-browser-check",
-    "--password-store=basic",
-    "--disable-features=PasswordLeakDetection,Translate,AutofillServerCommunication",
     "--disable-session-crashed-bubble",
     "--hide-crash-restore-bubble",
-    # 多个窗口叠在一起时，被遮住的窗口不降速，保证画布加载和轮询照常进行。
+    # 窗口在后台时保持轮询。
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
     "--disable-background-timer-throttling",
@@ -372,6 +201,9 @@ def find_chrome(preferred: str | None = None) -> str:
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         str(local / "Google/Chrome/Application/chrome.exe"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
         shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),
     ]
     candidates += sorted((str(p) for p in (local / "ms-playwright").glob("chromium-*/chrome-win*/chrome.exe")),
@@ -379,7 +211,7 @@ def find_chrome(preferred: str | None = None) -> str:
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return candidate
-    raise FileNotFoundError("找不到 Chrome。请在批次文件里用 \"chrome\" 写明 chrome.exe 的完整路径")
+    raise FileNotFoundError("找不到 Chrome 或 Chromium。安装 Chrome，或用 RH_CHROME 指定浏览器路径。")
 
 
 def cdp_alive(port) -> bool:
@@ -457,7 +289,3 @@ def wait_port_closed(port, seconds: float = 10) -> bool:
             return True
         time.sleep(.5)
     return not cdp_alive(port)
-
-
-def remove_profile(alias: str) -> None:
-    shutil.rmtree(PROFILES / alias, ignore_errors=True)
